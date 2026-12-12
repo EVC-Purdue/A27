@@ -1258,9 +1258,7 @@ def test_eval_alpha_override_sets_frozen_eval_authority(params, tmp_path):
 
     # Explicit overrides in [0.0, 1.0] replace saved alpha cleanly
     for override in (0.0, 0.35, 0.75, 1.0):
-        ev = RlController(
-            {**params, "checkpoint_dir": "", "eval_snapshot": snap_path, "eval_alpha_override": override}
-        )
+        ev = RlController({**params, "checkpoint_dir": "", "eval_snapshot": snap_path, "eval_alpha_override": override})
         assert ev.training is False
         assert ev.alpha == pytest.approx(override)
 
@@ -1283,9 +1281,7 @@ def test_cold_start_command_history_matches_initial_velocity_and_steering(params
 
     # After reset(), rolling start (vx=10.0 m/s -> 0.0, steer=+0.5*max_steer) re-seeds history from actual state
     rl.reset()
-    inp_rolling = ControllerInputs(
-        0.0, p0.x_m, p0.y_m, h0, 10.0, 0.0, 0.0, 10.0, 0.5 * rl.max_steering_rad, 0.0, line
-    )
+    inp_rolling = ControllerInputs(0.0, p0.x_m, p0.y_m, h0, 10.0, 0.0, 0.0, 10.0, 0.5 * rl.max_steering_rad, 0.0, line)
     pp_out_r = rl.pp.step(inp_rolling)
     rl._init_line_cache(rl.pp.line)
     s_m_r = rl.arc_position(rl.pp.line, rl.pp.line_index, inp_rolling.x_m, inp_rolling.y_m)

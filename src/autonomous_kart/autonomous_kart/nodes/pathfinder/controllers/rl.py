@@ -46,6 +46,7 @@ OBS_VX = 0
 OBS_CTE = 7
 CRASH_STOP = ControllerOutput(speed_setpoint_mps=0.0, steering_rad=0.0, electrical_brake=1.0, mechanical_brake=True)
 
+
 class PrevTick(NamedTuple):
     obs: np.ndarray
     action: np.ndarray
@@ -301,9 +302,7 @@ class RlController(Controller):
             Mlp(critic_sizes, self.rng, params, lr=critic_lr, weight_decay=self.weight_decay)
             for _ in range(self.num_critics)
         ]
-        self.critic_targets = [
-            Mlp(critic_sizes, self.rng, params) for _ in range(self.num_critics)
-        ]
+        self.critic_targets = [Mlp(critic_sizes, self.rng, params) for _ in range(self.num_critics)]
         for copy in (self.actor_target, self.actor_act, self.actor_safe, self.actor_verified):
             copy.copy_from(self.actor)
         for target, critic in zip(self.critic_targets, self.critics, strict=True):
@@ -998,11 +997,9 @@ class RlController(Controller):
 
     def _trim_critical_ends(self) -> None:
         if len(self.critical_ends) > self.max_critical_ends:
-            self.critical_ends = self.critical_ends[-self.kept_critical_ends:]
+            self.critical_ends = self.critical_ends[-self.kept_critical_ends :]
 
-    def _sample_batch_indices(
-        self, n: int, focus_end: int | None = None, focus_start: int = 0
-    ) -> np.ndarray:
+    def _sample_batch_indices(self, n: int, focus_end: int | None = None, focus_start: int = 0) -> np.ndarray:
         # Uniform over the buffer, with the front of the batch replaced by crash, near-miss and recent transitions
         cap = self.capacity
         b = self.batch_size
