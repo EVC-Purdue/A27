@@ -28,20 +28,38 @@ from kart_interfaces.msg import (
 NO_ODOM_WARN_PERIOD_S = 1.0
 
 
-def to_inputs(time_s, odom, telemetry, tracks, line):
+def to_inputs(
+    time_s,
+    odom,
+    telemetry,
+    tracks,
+    line,
+    telemetry_fresh=True,
+    fallback_steering_rad=0.0,
+):
     q = odom.pose.pose.orientation
     yaw_rad = math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
+    vx_mps = odom.twist.twist.linear.x
+    if telemetry_fresh:
+        wheel_speed_mps = telemetry.wheel_speed
+        steering_angle_rad = telemetry.steering_angle
+        steering_motor_current_a = telemetry.steering_motor_current
+    else:
+        # When e_comms telemetry is absent or stale, avoid injecting bogus wheel_speed=0 lockup
+        wheel_speed_mps = vx_mps
+        steering_angle_rad = fallback_steering_rad
+        steering_motor_current_a = 0.0
     return base.ControllerInputs(
         time_s=time_s,
         x_m=odom.pose.pose.position.x,
         y_m=odom.pose.pose.position.y,
         yaw_rad=yaw_rad,
-        vx_mps=odom.twist.twist.linear.x,
+        vx_mps=vx_mps,
         vy_mps=odom.twist.twist.linear.y,
         yaw_rate_radps=odom.twist.twist.angular.z,
-        wheel_speed_mps=telemetry.wheel_speed,
-        steering_angle_rad=telemetry.steering_angle,
-        steering_motor_current_a=telemetry.steering_motor_current,
+        wheel_speed_mps=wheel_speed_mps,
+        steering_angle_rad=steering_angle_rad,
+        steering_motor_current_a=steering_motor_current_a,
         line=tuple(base.LinePoint(p.x, p.y, p.curvature, p.target_speed) for p in line.points),
         tracks=tuple(
             base.Track(
@@ -79,8 +97,12 @@ class PathfinderNode(Node):
         super().__init__("pathfinder_node", automatically_declare_parameters_from_overrides=True)
         system_frequency_hz = self.get_parameter("system_frequency_hz").value
         self.manual_timeout_s = self.get_parameter("manual_timeout_s").value
+        self.odom_timeout_s = self.get_parameter("odom_timeout_s").value
+        self.telemetry_timeout_s = self.get_parameter("telemetry_timeout_s").value
         name = self.get_parameter("controller").value
         params = {k: p.value for k, p in self.get_parameters_by_prefix(name).items()}
+        if name == "rl":
+            params["pure_pursuit"] = {k: p.value for k, p in self.get_parameters_by_prefix("pure_pursuit").items()}
         self.controller = make_controller(name, params)
         self.get_logger().info(f"controller {name}")
         line_path = os.path.join(
@@ -92,10 +114,14 @@ class PathfinderNode(Node):
 
         self.system_state = None
         self.odom = None
+        self.odom_time = None
         self.telemetry = KartTelemetry()
+        self.telemetry_time = None
         self.tracks = TrackedObjectArray()
         self.manual_cmd = None
         self.manual_time = None
+        self.last_cmd_steering = 0.0
+        self.reported_crash_cause = None
         self.cmd_count = 0
 
         self.create_subscription(Odometry, "odom", self.on_odom, QOS_HIGH)
@@ -115,12 +141,14 @@ class PathfinderNode(Node):
 
     def on_odom(self, msg):
         self.odom = msg
+        self.odom_time = self.get_clock().now()
 
     def on_tracks(self, msg):
         self.tracks = msg
 
     def on_telemetry(self, msg):
         self.telemetry = msg
+        self.telemetry_time = self.get_clock().now()
 
     def on_manual(self, msg):
         self.manual_cmd = msg
@@ -130,7 +158,14 @@ class PathfinderNode(Node):
         if msg.data != self.system_state:
             self.controller.reset()
             self.manual_cmd = None
+            self.last_cmd_steering = 0.0
+            self.reported_crash_cause = None
         self.system_state = msg.data
+
+    def destroy_node(self):
+        if hasattr(self.controller, "close"):
+            self.controller.close()
+        return super().destroy_node()
 
     def tick(self):
         now = self.get_clock().now()
@@ -143,14 +178,39 @@ class PathfinderNode(Node):
         # AUTONOMOUS runs the controller, MANUAL forwards fresh laptop commands, every other state commands no motion
         out = base.ControllerOutput()
         if self.system_state == "AUTONOMOUS":
-            if self.odom is None:
+            odom_fresh = (
+                self.odom is not None
+                and self.odom_time is not None
+                and 0.0 <= (now - self.odom_time).nanoseconds * 1e-9 < self.odom_timeout_s
+            )
+            if not odom_fresh:
+                warn_msg = "AUTONOMOUS but no odom received" if self.odom is None else "AUTONOMOUS but odom is stale"
                 self.get_logger().warn(
-                    "AUTONOMOUS but no odom received",
+                    warn_msg,
                     throttle_duration_sec=NO_ODOM_WARN_PERIOD_S,
                 )
             else:
-                inputs = to_inputs(now.nanoseconds * 1e-9, self.odom, self.telemetry, self.tracks, line)
+                odom_stamp = self.odom.header.stamp
+                odom_time_s = odom_stamp.sec + odom_stamp.nanosec * 1e-9
+                input_time_s = odom_time_s if odom_time_s > 0.0 else now.nanoseconds * 1e-9
+                telemetry_fresh = (
+                    self.telemetry_time is not None
+                    and 0.0 <= (now - self.telemetry_time).nanoseconds * 1e-9 < self.telemetry_timeout_s
+                )
+                inputs = to_inputs(
+                    input_time_s,
+                    self.odom,
+                    self.telemetry,
+                    self.tracks,
+                    line,
+                    telemetry_fresh=telemetry_fresh,
+                    fallback_steering_rad=self.last_cmd_steering,
+                )
                 out = self.controller.step(inputs)
+                crash_cause = getattr(self.controller, "last_crash_cause", None)
+                if crash_cause is not None and crash_cause != self.reported_crash_cause:
+                    self.reported_crash_cause = crash_cause
+                    self.get_logger().error(f"crash detected ({crash_cause}); stopping kart until state reset")
                 if out.plan.points:
                     self.plan_pub.publish(to_plan_msg(line.header, out.plan))
         elif self.system_state == "MANUAL" and self.manual_cmd is not None:
@@ -160,6 +220,7 @@ class PathfinderNode(Node):
                     steering_rad=self.manual_cmd.steering,
                 )
 
+        self.last_cmd_steering = out.steering_rad
         cmd = DriveCommand()
         cmd.header.stamp = line.header.stamp
         cmd.speed_setpoint = out.speed_setpoint_mps
