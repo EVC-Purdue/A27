@@ -38,6 +38,13 @@ def straight_line_inputs(**overrides):
     return ControllerInputs(**fields)
 
 
+def controller_params(name, pathfinder_params):
+    params = dict(pathfinder_params.get(name, {}))
+    if name == "rl":
+        params["pure_pursuit"] = pathfinder_params["pure_pursuit"]
+    return params
+
+
 def test_registry_has_all_controllers():
     assert set(CONTROLLERS) == {"pure_pursuit", "mpcc", "rl"}
 
@@ -58,7 +65,7 @@ def test_unknown_controller_raises():
     ids=["straight", "standstill", "kart_ahead"],
 )
 def test_step_returns_valid_output(name, inputs, pathfinder_params):
-    controller = make_controller(name, pathfinder_params.get(name, {}))
+    controller = make_controller(name, controller_params(name, pathfinder_params))
     assert isinstance(controller, Controller)
     out = controller.step(inputs)
     assert isinstance(out, ControllerOutput)
@@ -69,7 +76,7 @@ def test_step_returns_valid_output(name, inputs, pathfinder_params):
 
 @pytest.mark.parametrize("name", sorted(CONTROLLERS))
 def test_reset_then_step(name, pathfinder_params):
-    controller = make_controller(name, pathfinder_params.get(name, {}))
+    controller = make_controller(name, controller_params(name, pathfinder_params))
     controller.step(straight_line_inputs())
     controller.reset()
     assert isinstance(controller.step(straight_line_inputs()), ControllerOutput)
