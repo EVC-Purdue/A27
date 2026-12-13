@@ -26,7 +26,6 @@ class Mlp:
         self.adam_beta1 = params["adam_beta1"]
         self.adam_beta2 = params["adam_beta2"]
         self.adam_eps = params["adam_eps"]
-        self.grad_norm_eps = params["grad_norm_eps"]
         self.layer_norm_eps = params["layer_norm_eps"]
         layer_norm = params["layer_norm"]
         output_init_range = params["output_init_range"]
@@ -113,7 +112,7 @@ class Mlp:
         norm = float(np.sqrt(sum(float(np.sum(g * g)) for g in grads)))
         if not math.isfinite(norm):
             return
-        clip_scale = np.float32(min(1.0, self.grad_clip / (norm + self.grad_norm_eps)))
+        clip_scale = np.float32(min(1.0, self.grad_clip / norm)) if norm > 0.0 else np.float32(1.0)
         self.t += 1
         m_correction = np.float32(1.0 - self.adam_beta1**self.t)
         v_correction = np.float32(1.0 - self.adam_beta2**self.t)

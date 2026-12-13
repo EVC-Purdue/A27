@@ -163,8 +163,9 @@ class PathfinderNode(Node):
         self.system_state = msg.data
 
     def destroy_node(self):
-        if hasattr(self.controller, "close"):
-            self.controller.close()
+        # A clean shutdown abandons the lap in progress, so a learning controller does not count it as a crash
+        self.controller.reset()
+        self.controller.close()
         return super().destroy_node()
 
     def tick(self):
@@ -207,7 +208,7 @@ class PathfinderNode(Node):
                     fallback_steering_rad=self.last_cmd_steering,
                 )
                 out = self.controller.step(inputs)
-                crash_cause = getattr(self.controller, "last_crash_cause", None)
+                crash_cause = self.controller.crash_cause
                 if crash_cause is not None and crash_cause != self.reported_crash_cause:
                     self.reported_crash_cause = crash_cause
                     self.get_logger().error(f"crash detected ({crash_cause}); stopping kart until state reset")

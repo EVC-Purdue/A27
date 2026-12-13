@@ -43,216 +43,169 @@ pathfinder_node:
       rejoin_end_points: 5                # the rejoin ends when this many points of the curve are left
       rejoin_start_speed_fraction: 0.4    # speed at the start of the curve, as a fraction of the line speed
     rl:
-      # Command: (1 - alpha) * pure pursuit + alpha * policy, both in full physical range [-1, 1]
-      max_speed_mps: 20.0                 # output normalization scale (exceeds kart top speed so never caps)
+      # Command = (1 - alpha) * pure pursuit + alpha * policy, with speed and steering each normalized to [-1, 1]
+      max_speed_mps: 20.0                 # speed that maps to +1, above the kart's top speed
+      checkpoint_dir: ""                  # training state is saved here and loaded from here; empty trains without saving
+      eval_snapshot: ""                   # a snapshots/lap_*.npz file to drive without training; empty trains
+      save_period_s: 5.0
+      snapshot_every_laps: 5
+
+      # Alpha rises one step after each clean lap and drops after a crash
+      warmup_laps: 3                      # laps of pure pursuit before alpha leaves 0
+      laps_to_full_authority: 20          # alpha step = 1 / this
+      crash_alpha_steps: 3.0              # steps alpha drops after a crash
+      clean_lap_max_cte_m: 1.75           # a lap with a larger CTE does not raise alpha
+
+      # Observation: 14 kart state values, the command history, the pure pursuit command, then line curvature ahead
+      # State order: vx, vy, sideslip rad, yaw rate, yaw rate beyond what the steering explains, ax, ay, CTE, CTE rate,
+      # heading error, steering / max steering, steering rate, steering current, rear wheel slip
+      obs_scales: [10.0, 2.0, 0.3333, 1.0, 2.0, 10.0, 10.0, 3.0, 3.0, 1.0, 1.0, 2.0, 20.0, 0.2]
+      obs_clips: [3.0, 3.0, 3.0, 4.0, 3.0, 2.0, 2.0, 2.5, 3.0, 4.0, 1.5, 3.0, 2.0, 3.0]
+      command_history_ticks: 30           # how far back the command history reaches
+      command_history_stride: 3           # every this many ticks of it is observed
       curvature_lookaheads_m: [0.0, 4.0, 8.0, 13.0, 19.0, 26.0, 34.0, 44.0]
-      command_history_ticks: 30           # executed command history for actuator latency awareness
-      command_history_stride: 3
+      curvature_window_edges_m: [0.0, 6.0, 14.0, 24.0, 36.0, 50.0]  # peak curvature between each neighbouring pair
+      curvature_window_samples: 5         # points sampled across each window
+      curvature_time_lookaheads_s: [0.5, 1.0, 1.6, 2.3]  # curvature at speed * each of these times ahead
+      time_lookahead_min_speed_mps: 3.0
+      time_lookahead_min_m: 2.0
+      time_lookahead_max_m: 55.0
+      obs_curvature_gain_m: 5.0
+      obs_curvature_clip: 2.0
 
-      # Authority schedule: alpha rises one step per clean lap and drops after a crash
-      warmup_laps: 3
-      laps_to_full_authority: 20
-      failure_step_ratio: 3.0
-      alpha_hold_cte_m: 1.75              # hold alpha and skip verified snapshot when lap max CTE exceeds this
-      alpha_hold_hazard_pct: 1.0          # optional: hold alpha when near-miss tick fraction exceeds this (1.0=off)
-      alpha_hold_q_std: 0.0               # optional: hold alpha when mean critic Q std exceeds this (0.0=off)
+      # Kart state estimates
+      pose_history_ticks: 6               # vy is differentiated from position over the 5 ticks this spans
+      vy_filter_tau_s: 0.04
+      ax_filter_tau_s: 0.06
+      max_vy_mps: 10.0
+      max_ax_mps2: 20.0
+      max_steer_for_kin_rad: 1.2          # steering angle limit when computing the yaw rate the steering explains
+      slip_min_speed_mps: 1.0             # sideslip and wheel slip are 0 below this speed
+      slip_speed_floor_mps: 1.5           # smallest speed they are divided by
 
-      # Learning
+      # Odom stamps
+      nominal_dt_s: 0.02
+      stamp_eps_s: 1.0e-4                 # stamps closer than this are the same stamp
+      max_tick_gap_s: 0.25                # a longer gap is a pause, and no transition is recorded across it
+      jump_min_speed_mps: 5.0             # progress above max(speed, this) * dt * factor + margin is a position jump
+      jump_speed_factor: 3.0
+      jump_margin_m: 1.0
+
+      # Networks
+      hidden_layers: 2
+      actor_hidden_units: 96
+      critic_hidden_units: 96
       num_critics: 3
       layer_norm: true
-      weight_decay: 0.0001
-      hidden_units: 96
-      critic_hidden_units: 96
-      learning_rate: 0.0004
+      layer_norm_eps: 1.0e-5
+      output_init_range: 3.0e-3           # small output weights, so a new network outputs values near zero
       actor_learning_rate: 0.00035
-      batch_size: 64
-      buffer_capacity: 600000
+      critic_learning_rate: 0.0004
+      weight_decay: 0.0001
+      grad_clip: 10.0
+      adam_beta1: 0.9
+      adam_beta2: 0.999
+      adam_eps: 1.0e-8
+
+      # Critic update
       gamma: 0.985
       n_step: 25
       huber_delta: 10.0
-      target_lcb_beta: 0.85               # pessimistic LCB weight on target critics
-      actor_lcb_beta: 0.45                # pessimistic LCB weight on actor Q objective
-      rl_weight: 3.5                      # TD3+BC scale on normalized Q objective
-      tau: 0.005
-      policy_delay: 2
+      target_tau: 0.005                   # fraction the target networks move toward the trained ones per update
       target_noise: 0.12
       target_noise_clip: 0.3
-      imitation_weight: 1.0               # pure pursuit imitation weight, scaled by 1 - alpha
-      trust_region_weight: 0.10           # trust-region anchor to the safe reference policy
-      tr_max_l2: 0.06                     # per-lap trust-region step-size radius gating greedy Q updates
-      smoothness_weight: 0.35             # CAPS temporal smoothness on policy output
+      target_lcb_beta: 0.85               # target Q = mean - this * std over the critics
+
+      # Actor update
+      policy_delay: 2                     # critic updates per actor update
+      actor_lcb_beta: 0.45                # the actor maximizes mean - this * std of Q over the critics
+      q_weight: 3.5
+      imitation_weight: 1.0               # pull toward the pure pursuit command, scaled by 1 - alpha
+      smoothness_weight: 0.35             # pull toward the policy's output at the next observation
+      trust_region_weight: 0.10           # pull toward the policy that is driving
+      trust_region_max_l2: 0.06           # farther than this from the driving policy, the Q term is skipped
+
+      # When updates run
+      batch_size: 64
+      buffer_capacity: 600000
       update_every_ticks: 3
+      decision_ticks: 1                   # ticks each policy output is held for
       lap_end_updates: 150
-      warmup_pretrain_updates: 250
-      max_updates_per_tick: 4
-      policy_refresh_s: 0.0
-      decision_ticks: 1
-      crash_critic_warmup_frac: 0.5       # critic-only warmup fraction on crash consolidation before actor updates
-      crash_focus_fraction: 0.15          # batch fraction focused on the just-crashed episode tail
-      crash_commit_actor: true            # commit crash-corrected policy to actor_act when crash updates ran
-      seed: 0
+      warmup_pretrain_updates: 250        # imitation-only updates when warmup ends
+      max_updates_per_tick: 4             # lap-end updates are spread over ticks at this rate
+      crash_critic_only_fraction: 0.5     # share of the updates after a crash that train only the critics
+      crash_focus_fraction: 0.15          # share of each of those batches drawn from the end of the crashed lap
 
       # Replay sampling
       recent_replay_fraction: 0.55
       recent_replay_ticks: 35000
-      critical_replay_fraction: 0.20
+      critical_replay_fraction: 0.20      # share of each batch drawn from the ticks before a crash or near miss
       critical_replay_ticks: 250
+      max_critical_indices: 40000
 
       # Exploration noise (Ornstein-Uhlenbeck)
       exploration_sigma_speed: 0.10
       exploration_sigma_steer: 0.045
       exploration_tau_speed_s: 0.8
       exploration_tau_steer_s: 0.25
-      exploration_min_scale: 0.35
+      exploration_min_scale: 0.35         # the noise shrinks to this share over exploration_decay_laps
       exploration_decay_laps: 60.0
       warmup_noise_speed: 0.02
       warmup_noise_steer: 0.02
-      explore_candidates: 5               # critic-filtered OU ray candidates (1 disables filtering)
-      explore_lcb_beta: 1.0
-      explore_q_margin: 1.5
+      exploration_candidates: 5           # scaled-down copies of the noise scored by the critics; 1 uses the noise as is
+      exploration_lcb_beta: 1.0
+      exploration_q_margin: 1.5           # a candidate may score this far below the noise-free action
+      ou_min_dt_s: 0.005
+      ou_max_dt_s: 0.25
 
-      # Reward
+      # Reward: progress along the line, less penalties beyond each free band
       progress_scale_mps: 5.0
-      time_penalty: 0.25                  # minimum-time living cost (prevents v=0 stalls without a speed floor)
-      cte_free_m: 1.15                    # tight recoverable half-corridor around reference line
+      time_penalty: 0.25
+      cte_free_m: 1.15
       cte_base_weight: 0.005
       cte_barrier_weight: 3.0
       cte_outward_weight: 1.2
-      beta_free_deg: 5.5
-      beta_weight: 0.05
-      yaw_free_dps: 12.0
+      sideslip_free_deg: 5.5
+      sideslip_weight: 0.05
+      yaw_excess_free_dps: 12.0
       yaw_excess_weight: 0.008
       wheel_slip_free: 0.09
       wheel_slip_weight: 40.0
       action_smooth_weight: 0.25
+      steer_smooth_weight: 2.0            # a steering change costs this many times a speed change
       crash_penalty: 50.0
 
-      # Crash risk model
-      safety_risk_weight: 2.5             # penalty scale on excess risk max(0, p_risk - threshold)
-      safety_risk_horizon_ticks: 150      # 3.0 s pre-crash labeling horizon at 50 Hz
-      safety_risk_l2: 50.0                # L2 regularization for online logistic regression stability
-      safety_risk_threshold: 0.5          # risk threshold below which clean driving pays zero penalty
-      safety_warn_risk_prob: 0.85         # severe per-tick risk probability threshold for proactive warning
-      safety_warn_high_risk_pct: 0.04     # fraction of lap ticks above warn prob that triggers alpha step-down
-      safety_warn_alpha_step_ratio: 1.0   # proactive alpha step-down in units of alpha_step (0.0=disabled)
-
-      # Crash detector
-      crash_detect_enabled: true          # stop kart and record crash on physical off-track/wrong-way/reverse
-      crash_off_track_cte_m: 3.5          # sustained cross-track error beyond track boundary (m)
-      crash_wrong_way_rad: 1.5708         # sustained heading error facing wrong way (>90 deg)
-      crash_reverse_speed_mps: 0.5        # sustained reverse speed threshold (m/s)
-      crash_hold_s: 0.15                  # continuous hold duration before latching a physical crash (s)
-
-      # Persistence
-      checkpoint_dir: ""
-      save_period_s: 5.0
-      snapshot_every_laps: 5
-      eval_snapshot: ""
-      eval_alpha_override: -1.0           # optional frozen-eval alpha override in [0.0, 1.0] (-1.0=use snapshot)
-
-      # Observation: each feature is value / scale (or value * gain), clipped to +-clip
-      obs_vx_scale_mps: 10.0
-      obs_vy_scale_mps: 2.0
-      obs_vy_clip: 3.0
-      obs_sideslip_gain: 3.0
-      obs_sideslip_clip: 3.0
-      obs_yaw_rate_clip: 4.0
-      obs_yaw_excess_scale_radps: 2.0
-      obs_yaw_excess_clip: 3.0
-      obs_accel_scale_mps2: 10.0
-      obs_accel_clip: 2.0
-      obs_cte_scale_m: 3.0
-      obs_cte_clip: 2.5
-      obs_cte_rate_scale_mps: 3.0
-      obs_cte_rate_clip: 3.0
-      obs_steer_clip: 1.5
-      obs_steer_rate_scale_radps: 2.0
-      obs_steer_rate_clip: 3.0
-      obs_steer_current_scale_a: 20.0
-      obs_steer_current_clip: 2.0
-      obs_rear_slip_scale: 0.2
-      obs_rear_slip_clip: 3.0
-      obs_curvature_gain_m: 5.0
-      obs_curvature_clip: 2.0
-      curvature_window_edges_m: [0.0, 6.0, 14.0, 24.0, 36.0, 50.0]# peak curvature is observed between each pair of neighbouring distances
-      curvature_window_samples: 5         # points sampled across each window
-      curvature_time_lookaheads_s: [0.5, 1.0, 1.6, 2.3]# curvature is also observed at speed * each of these times ahead
-      time_lookahead_min_speed_mps: 3.0
-      time_lookahead_min_m: 2.0
-      time_lookahead_max_m: 55.0
-
-      # Kinematic estimates
-      pose_history_ticks: 6               # vy is differentiated from position over the 5 ticks this spans
-      max_vy_mps: 10.0
-      max_ax_mps2: 20.0
-      measured_vy_min_mps: 1.0e-6         # odom with a smaller |vy| is treated as having no vy measurement
-      min_pose_span_s: 1.0e-3
-      vy_filter_tau_s: 0.04
-      ax_filter_tau_s: 0.06
-      max_steer_for_kin_rad: 1.2
-      slip_min_speed_mps: 1.0             # sideslip and wheel slip are reported as 0 below this speed
-      slip_speed_floor_mps: 1.5           # smallest speed they are divided by
-      min_segment_m: 1.0e-9
-
-      # Odom stamps
-      nominal_dt_s: 0.02
-      stamp_eps_s: 1.0e-4                 # stamps closer than this are the same stamp
-      max_tick_gap_s: 0.25                # a longer gap is a pause, and no transition is recorded across it
-
-      # Progress along the line above speed * dt * factor + margin is a position jump
-      jump_min_speed_mps: 5.0
-      jump_speed_factor: 3.0
-      jump_margin_m: 1.0
-
-      # Exploration noise limits
-      ou_min_dt_s: 0.005
-      ou_max_dt_s: 0.25
-      ou_min_tau_s: 1.0e-3
-
-      # Hazard score: weighted squares of how far CTE, sideslip, excess yaw rate and wheel slip exceed their free bands
+      # Near-miss score: weighted squares of how far CTE, sideslip, excess yaw rate and wheel slip exceed their free bands
       hazard_cte_weight: 0.5
       hazard_sideslip_weight: 0.02
       hazard_yaw_weight: 0.002
       hazard_slip_weight: 15.0
-      hazard_threshold: 0.05              # a tick with a higher hazard score counts as a near miss
-      crash_hazard: 1.0                   # smallest hazard score recorded for the tick of a crash
-      max_critical_ends: 40000            # past this many crash and near-miss ticks, only the newest are kept
-      kept_critical_ends: 20000
+      hazard_threshold: 0.05              # a tick scoring above this is a near miss
 
-      # Crash risk model fit
-      # safety_feat_max: CTE m, outward speed m/s, heading error rad, sideslip deg, excess yaw deg/s, lateral accel m/s^2,
+      # Crash risk model: probability that a tick is within risk_horizon_ticks of a crash
+      risk_weight: 2.5                    # reward penalty per unit of risk above risk_threshold
+      risk_threshold: 0.5
+      risk_horizon_ticks: 150
+      risk_warn_prob: 0.85                # a tick with a higher risk is a high-risk tick
+      risk_warn_lap_fraction: 0.04        # a lap with a larger share of high-risk ticks lowers alpha
+      risk_warn_alpha_steps: 1.0          # steps alpha drops after such a lap
+      risk_l2: 50.0
+      risk_fit_newton_steps: 8
+      risk_fit_backtracks: 4
+      risk_fit_min_ticks: 20
+      risk_fit_min_crash_ticks: 5
+      risk_fit_max_clean_ticks: 20000
+      risk_fit_max_crash_ticks: 10000
+      risk_feature_clip: 10.0             # standardized features are clipped to +-this
+      # Feature order: CTE m, outward speed m/s, heading error rad, sideslip deg, excess yaw deg/s, lateral accel m/s^2,
       # rear slip, rear lockup, steer angle rad, steer rate rad/s, speed command change, steer command change
-      safety_feat_max: [10.0, 15.0, 3.141592653589793, 90.0, 180.0, 30.0, 2.0, 2.0, 1.5, 10.0, 2.0, 2.0]
+      risk_feature_max: [10.0, 15.0, 3.1416, 90.0, 180.0, 30.0, 2.0, 2.0, 1.5, 10.0, 2.0, 2.0]
       outward_min_cte_m: 0.05             # closer to the line than this, no speed counts as outward
-      safety_fit_min_ticks: 20
-      safety_fit_min_pos: 5
-      safety_fit_max_neg: 20000
-      safety_fit_max_pos: 10000
-      safety_fit_newton_steps: 8
-      safety_fit_step_scales: [1.0, 0.5, 0.25, 0.125]# fractions of a Newton step tried until the loss stops rising
-      safety_fit_step_tol: 1.0e-4         # the fit stops when no weight moves by more than this
-      safety_fit_loss_tol: 1.0e-9
-      safety_feature_clip: 10.0           # standardized features are clipped to +-this
-      safety_logit_clip: 30.0
-      safety_min_feature_std: 1.0e-4      # a feature that varies less than this is left unscaled
-      safety_min_l2: 1.0e-4
-      safety_bias_l2: 1.0e-6
 
-      # Learning details
-      hidden_layers: 2
-      steer_smooth_weight: 2.0            # a steering command change costs this many times a speed command change
-      q_std_eps: 1.0e-6
-      min_q_scale: 1.0
-      verified_alpha_tol: 1.0e-6
-      no_safe_policy_tau: 0.5             # after a crash with no clean lap yet, the actor moves this far back to the driving policy
-      pp_rejoin_start_cte_m: 100.0        # pure pursuit rejoin threshold, beyond the crash detector's so a rejoin never starts
-      grad_clip: 10.0
-      adam_beta1: 0.9
-      adam_beta2: 0.999
-      adam_eps: 1.0e-8
-      grad_norm_eps: 1.0e-12
-      layer_norm_eps: 1.0e-5
-      output_init_range: 3.0e-3           # small output weights, so a new network outputs values near zero
-      crash_max_gap_s: 0.5                # a longer gap between stamps restarts the crash hold timers
-      crash_hold_eps_s: 1.0e-6
-      lap_log_decimals: 5                 # decimals written to laps.csv
+      # Crash detector: stops the kart once a condition has held for crash_hold_s
+      crash_detect_enabled: true
+      crash_off_track_cte_m: 3.5
+      crash_wrong_way_rad: 1.5708
+      crash_reverse_speed_mps: 0.5
+      crash_hold_s: 0.15
+      crash_max_gap_s: 0.5                # a longer gap between stamps restarts the hold

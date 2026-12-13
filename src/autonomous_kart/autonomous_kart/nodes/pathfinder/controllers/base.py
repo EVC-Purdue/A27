@@ -65,6 +65,7 @@ class ControllerOutput:
 
 class Controller(ABC):
     name: ClassVar[str]
+    crash_cause: str | None = None  # set while the controller holds the kart stopped after a crash
 
     def __init__(self, params: dict):
         self.params = params
@@ -73,4 +74,7 @@ class Controller(ABC):
     def step(self, inputs: ControllerInputs) -> ControllerOutput: ...
 
     def reset(self) -> None:  # noqa: B027
+        pass
+
+    def close(self) -> None:  # noqa: B027
         pass
