@@ -4,6 +4,15 @@
 Stack: https://drive.google.com/file/d/1IprModFcEGvDKVWouB32qoz0SIMfwzNb/view?usp=sharing
 ## Sponsors
 
+<a href="https://lambda.com">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/lambda-dark.svg">
+    <img alt="Lambda" src="assets/sponsors/lambda-light.svg" width="240">
+  </picture>
+</a>
+
+Thank you to [Lambda](https://lambda.com) for sponsoring our GPU compute.
+
 <a href="https://cloudrift.ai">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/sponsors/cloudrift-dark.png">
